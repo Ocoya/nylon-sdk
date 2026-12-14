@@ -253,6 +253,10 @@ supported runtime.
 | `nylon.webhooks` | `list` `create` `get` `update` `delete` `rotateSecret` `test` `listDeliveries` `listAllDeliveries` `verify` |
 | `nylon.media` | `list` `listAll` `createFromUrl` `upload` |
 
+`nylon.media.createFromUrl` and `upload` copy files into Nylon's own storage.
+That needs media hosting on your Nylon account; where it is off, they throw
+`NylonUnsupportedError` (`unsupported`). Posts never need it: pass public URLs in `media`.
+
 ### Connecting accounts from your own product
 
 Keep users out of the Nylon dashboard — generate a URL and open it in your app:
