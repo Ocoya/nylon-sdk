@@ -3,7 +3,7 @@ info:
   title: Nylon API
   version: 1.0.0
   description: |
-    One API for publishing to seventeen social networks.
+    One API for publishing to every major social network.
 
     You address a post to connected profile ids; Nylon knows which network each
     one belongs to, what that network accepts, and how to get the media there.
@@ -1597,7 +1597,9 @@ components:
   schemas:
     Network:
       type: string
-      description: A network Nylon publishes to.
+      description: |
+        A network Nylon publishes to. `custom` is an endpoint you run: each
+        post is POSTed to it as JSON, with the headers you configured.
       enum:
         - facebook
         - instagram
@@ -1611,11 +1613,16 @@ components:
         - google_business
         - mastodon
         - discord
+        - telegram
+        - slack
         - dribbble
         - kick
         - twitch
         - whop
         - devto
+        - wordpress
+        - tumblr
+        - custom
       example: instagram
     ErrorDetail:
       type: object

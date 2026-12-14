@@ -240,6 +240,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/connections/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import a connection
+         * @description Connects a Facebook Page or Instagram account from an access token you
+         *     already hold, without sending the customer through an authorization
+         *     screen again.
+         *
+         *     This is for one situation: a platform moving existing connections onto
+         *     Nylon. `POST /v1/connections` is the normal way in, and it asks a human
+         *     to approve, because that is the only way a token can be granted. Use
+         *     this only for tokens that were already granted to the Meta app Nylon is
+         *     configured with — your own, under Platform keys.
+         *
+         *     The token is verified against Meta before anything is stored, so a
+         *     stale one is refused here rather than at the first publish. Re-running
+         *     an import refreshes the connection instead of duplicating it.
+         */
+        post: operations["importConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/networks": {
         parameters: {
             query?: never;
@@ -512,16 +544,133 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/inbox/conversations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List conversations
+         * @description Direct messages and comment threads across the connected accounts, most
+         *     recent activity first.
+         *
+         *     Cursor-paged rather than offset-paged: an inbox reorders while you read
+         *     it, so an offset would repeat a conversation on the next page while
+         *     something else slipped past. Pass `meta.pagination.next_cursor` back as
+         *     `cursor`.
+         */
+        get: operations["listConversations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/inbox/conversations/{conversationId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Nylon id of the conversation. */
+                conversationId: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Retrieve a conversation
+         * @description One thread, with who it is with and how much is unread.
+         */
+        get: operations["getConversation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/inbox/conversations/{conversationId}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Nylon id of the conversation. */
+                conversationId: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List messages
+         * @description The messages in a thread, newest first.
+         *
+         *     Reading does not mark anything read — that is `POST .../read`,
+         *     deliberately separate, so two agents working one queue can both look at
+         *     a thread without taking it off each other's list.
+         */
+        get: operations["listConversationMessages"];
+        put?: never;
+        /**
+         * Reply in a conversation
+         * @description Sends a reply as the connected account, immediately.
+         *
+         *     Nylon picks the right API from the thread's kind, so a caller never
+         *     has to. On Telegram a reply in a group or channel is visible to
+         *     everyone in that chat, and a reply in a direct chat is not — check
+         *     `kind` and `network` before sending something you would not post.
+         *
+         *     A network refusing a reply — a closed messaging window, a bot removed
+         *     from a chat — comes back as `publish_failed` with their reason rather
+         *     than ours.
+         */
+        post: operations["replyToConversation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/inbox/conversations/{conversationId}/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Nylon id of the conversation. */
+                conversationId: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark a conversation read
+         * @description Clears the unread count.
+         *
+         *     Its own call rather than a side effect of reading, because unread is a
+         *     queue state rather than a display state: whoever deals with a thread
+         *     clears it deliberately.
+         */
+        post: operations["markConversationRead"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
-         * @description A network Nylon publishes to.
+         * @description A network Nylon publishes to. `custom` is an endpoint you run: each
+         *     post is POSTed to it as JSON, with the headers you configured.
          * @example instagram
          * @enum {string}
          */
-        Network: "facebook" | "instagram" | "x" | "linkedin" | "pinterest" | "bluesky" | "threads" | "tiktok" | "youtube" | "google_business" | "mastodon" | "discord" | "dribbble" | "kick" | "twitch" | "whop" | "devto";
+        Network: "facebook" | "instagram" | "x" | "linkedin" | "pinterest" | "bluesky" | "threads" | "tiktok" | "youtube" | "google_business" | "mastodon" | "discord" | "telegram" | "slack" | "dribbble" | "kick" | "twitch" | "whop" | "devto" | "wordpress" | "tumblr" | "custom";
         ErrorDetail: {
             /**
              * @description The request field the problem is about.
@@ -1218,6 +1367,113 @@ export interface components {
                 pagination?: components["schemas"]["Pagination"];
             };
         };
+        Conversation: {
+            id: string;
+            /** @description The connected account this thread is on. */
+            profile_id: string;
+            /**
+             * @description That account's id on the network itself — a Page id, an Instagram account id — so a thread can be matched to an account without a second call.
+             * @example 102938475610111
+             */
+            profile_external_id?: string | null;
+            network: components["schemas"]["Network"];
+            /**
+             * @description A `comment` thread is public; a `dm` is not.
+             * @enum {string}
+             */
+            kind: "dm" | "comment" | "mention";
+            /** @description The thread's id on the network. */
+            external_id?: string;
+            participant?: {
+                id?: string | null;
+                name?: string | null;
+                handle?: string | null;
+                avatar_url?: string | null;
+            };
+            /** @description Where to open this on the network itself. */
+            url?: string | null;
+            /** @enum {string} */
+            status: "open" | "closed";
+            /** @description Cleared only by `POST .../read`, never by reading the messages. */
+            unread_count: number;
+            last_message: {
+                text?: string | null;
+                /** Format: date-time */
+                at?: string;
+            };
+            /** @description How the conversation started, when the network says so — an ad, a ref link, a post. */
+            referral?: {
+                [key: string]: unknown;
+            } | null;
+            /** Format: date-time */
+            created_at?: string;
+        };
+        InboxMessage: {
+            id: string;
+            conversation_id: string;
+            /** @description The message's id on the network. */
+            external_id?: string;
+            /**
+             * @description `outbound` covers replies sent through Nylon and from the network's own app.
+             * @enum {string}
+             */
+            direction: "inbound" | "outbound";
+            text?: string | null;
+            attachments?: {
+                [key: string]: unknown;
+            }[];
+            author?: {
+                id?: string | null;
+                name?: string | null;
+            };
+            /** Format: date-time */
+            sent_at: string;
+            /** Format: date-time */
+            edited_at?: string | null;
+            /**
+             * Format: date-time
+             * @description Set when the sender unsent it. The text is cleared and the message kept, so the thread does not lose its shape.
+             */
+            deleted_at?: string | null;
+            /** Format: date-time */
+            delivered_at?: string | null;
+            /** Format: date-time */
+            read_at?: string | null;
+            /** @description The emoji reactions currently on the message. Null throughout on a network that does not report them. */
+            reactions?: {
+                from?: string | null;
+                emoji?: string | null;
+            }[];
+        };
+        ReplyRequest: {
+            /** @description What to send. Public on a comment thread, private on a direct message. */
+            text: string;
+        };
+        CursorPagination: {
+            /** @example 25 */
+            limit: number;
+            has_more: boolean;
+            /** @description Pass back as `cursor` for the next page. Null on the last one. */
+            next_cursor?: string | null;
+        };
+        ConversationResponse: {
+            data: components["schemas"]["Conversation"];
+        };
+        ConversationListResponse: {
+            data: components["schemas"]["Conversation"][];
+            meta?: {
+                pagination?: components["schemas"]["CursorPagination"];
+            };
+        };
+        InboxMessageResponse: {
+            data: components["schemas"]["InboxMessage"];
+        };
+        InboxMessageListResponse: {
+            data: components["schemas"]["InboxMessage"][];
+            meta?: {
+                pagination?: components["schemas"]["CursorPagination"];
+            };
+        };
     };
     responses: {
         /** @description The request body or query is not valid. */
@@ -1297,6 +1553,8 @@ export interface components {
         PostId: string;
         /** @description The Nylon id of the connected profile. */
         ProfileId: string;
+        /** @description The Nylon id of the conversation. */
+        ConversationId: string;
         /** @description The Nylon id of the webhook endpoint. */
         WebhookId: string;
     };
@@ -1582,6 +1840,12 @@ export interface operations {
                 network?: string;
                 /** @description Case-insensitive match against the profile name or handle. */
                 q?: string;
+                /**
+                 * @description Comma-separated ids on the network itself — a Page id, an Instagram
+                 *     account id. For finding a profile you know only by the network's own
+                 *     identifier, such as one you mirrored from another system.
+                 */
+                external_id?: string;
             };
             header?: never;
             path?: never;
@@ -1742,6 +2006,58 @@ export interface operations {
                 };
             };
             /** @description Unknown network, or a network this account has no credentials for. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            402: components["responses"]["PaymentRequired"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    importConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    network: "facebook" | "instagram";
+                    /**
+                     * @description The account's id on the network — a Page id, an Instagram account id.
+                     * @example 102938475610111
+                     */
+                    external_id: string;
+                    /** @description The Page access token. Instagram authenticates with the token of the Page it is linked to, so both networks want the Page's. */
+                    access_token: string;
+                    /** @description The Page an Instagram account is linked to. Worked out from the token when omitted. */
+                    page_id?: string | null;
+                    page_name?: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description The connected account. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data?: components["schemas"]["Profile"];
+                    };
+                };
+            };
+            /** @description Meta refused the token, or the id does not match it. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2182,6 +2498,166 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+        };
+    };
+    listConversations: {
+        parameters: {
+            query?: {
+                limit?: number;
+                /** @description From a previous response's `meta.pagination.next_cursor`. */
+                cursor?: string;
+                /** @description Comma-separated networks. */
+                network?: string;
+                /** @description Comma-separated thread kinds. */
+                kind?: string;
+                status?: "open" | "closed";
+                profile_id?: string;
+                /** @description Only conversations with unread messages. */
+                unread?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The conversations. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationListResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    getConversation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Nylon id of the conversation. */
+                conversationId: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The conversation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    listConversationMessages: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The Nylon id of the conversation. */
+                conversationId: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The messages. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxMessageListResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    replyToConversation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Nylon id of the conversation. */
+                conversationId: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplyRequest"];
+            };
+        };
+        responses: {
+            /** @description The message as it now sits in the thread. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxMessageResponse"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            /** @description The network refused the reply, or the inbox is read-only there. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    markConversationRead: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The Nylon id of the conversation. */
+                conversationId: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The conversation, now read. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
+            500: components["responses"]["InternalError"];
         };
     };
 }

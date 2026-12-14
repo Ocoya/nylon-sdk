@@ -97,7 +97,27 @@ test('gives up after maxRetries and throws the last error', async () => {
   assert.equal(calls.length, 3, 'one attempt plus two retries')
 })
 
-test('exposes the rate limit from response headers', async () => {
+test('exposes the rate limit from response headers, reading RateLimit-Reset as seconds until reset', async () => {
+  const before = Date.now()
+  const { nylon } = client([{
+    status: 200,
+    body: { data: [] },
+    headers: {
+      'Content-Type': 'application/json',
+      'RateLimit-Limit': '120',
+      'RateLimit-Remaining': '119',
+      'RateLimit-Reset': '33',
+    },
+  }])
+
+  await nylon.profiles.list()
+  assert.equal(nylon.rateLimit.limit, 120)
+  assert.equal(nylon.rateLimit.remaining, 119)
+  const reset = nylon.rateLimit.reset.getTime()
+  assert.ok(reset >= before + 33_000 && reset <= Date.now() + 33_000, `reset ${new Date(reset).toISOString()} is ~33s from now`)
+})
+
+test('still accepts a RateLimit-Reset that is a unix timestamp', async () => {
   const reset = Math.floor(Date.now() / 1000) + 30
   const { nylon } = client([{
     status: 200,
@@ -111,8 +131,6 @@ test('exposes the rate limit from response headers', async () => {
   }])
 
   await nylon.profiles.list()
-  assert.equal(nylon.rateLimit.limit, 120)
-  assert.equal(nylon.rateLimit.remaining, 119)
   assert.equal(nylon.rateLimit.reset.getTime(), reset * 1000)
 })
 

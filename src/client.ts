@@ -116,8 +116,13 @@ const parseRateLimit = (headers: Headers): RateLimit | undefined => {
   return {
     limit,
     remaining,
-    // The API documents the reset as a unix timestamp in seconds.
-    reset: new Date(Number.isFinite(reset) ? reset * 1000 : Date.now()),
+    // The API sends seconds until the window resets (as the spec says), not a
+    // timestamp. Reading it as a timestamp put every reset in January 1970.
+    // A value that can only be a unix time is still accepted, for proxies that
+    // rewrite the header the other way.
+    reset: new Date(!Number.isFinite(reset)
+      ? Date.now()
+      : reset > 1_000_000_000 ? reset * 1000 : Date.now() + reset * 1000),
   }
 }
 
