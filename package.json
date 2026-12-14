@@ -1,0 +1,79 @@
+{
+  "name": "@nylon-dev/sdk",
+  "version": "0.1.1",
+  "description": "Official Nylon SDK and CLI: publish, schedule and validate posts on 20+ social networks through one API, and verify webhooks. Typed, zero dependencies.",
+  "homepage": "https://docs.nylon.dev/sdk",
+  "bugs": {
+    "url": "https://www.nylon.dev",
+    "email": "support@nylon.dev"
+  },
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "nylon": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "openapi.yaml"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "generate": "cp ../../apps/nylon-web/openapi.yaml openapi.yaml && openapi-typescript openapi.yaml -o src/generated/openapi.ts",
+    "test": "node --test test/*.test.js",
+    "prepublishOnly": "npm run typecheck && npm run build && npm test"
+  },
+  "keywords": [
+    "nylon",
+    "sdk",
+    "cli",
+    "social-media",
+    "social-media-api",
+    "publishing",
+    "scheduling",
+    "instagram",
+    "facebook",
+    "linkedin",
+    "tiktok",
+    "x",
+    "bluesky",
+    "threads",
+    "youtube",
+    "webhooks",
+    "api"
+  ],
+  "author": "Nylon <support@nylon.dev> (https://www.nylon.dev)",
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Ocoya/nylon-sdk.git"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "openapi-typescript": "^7.4.4",
+    "tsup": "^8.5.0",
+    "typescript": "^5.9.2"
+  }
+}

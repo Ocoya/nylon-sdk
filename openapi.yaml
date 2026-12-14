@@ -1,0 +1,2556 @@
+openapi: 3.1.0
+info:
+  title: Nylon API
+  version: 1.0.0
+  description: |
+    One API for publishing to seventeen social networks.
+
+    You address a post to connected profile ids; Nylon knows which network each
+    one belongs to, what that network accepts, and how to get the media there.
+    Character limits, media specs, upload protocols and threading rules are
+    normalised before the request reaches a platform, and every failure comes
+    back in one error taxonomy.
+
+    ## Conventions
+
+    - Request and response fields are `snake_case`.
+    - Successful responses wrap the payload in `data`. List responses add
+      `meta.pagination`.
+    - Failures return `{ "error": { "code", "message", "details?" } }`.
+      Branch on `code`; `message` is written for humans and may change.
+    - Times are ISO 8601 with a `Z` offset.
+    - Successful responses carry `RateLimit-Limit`, `RateLimit-Remaining` and
+      `RateLimit-Reset`. A `429` carries those plus `Retry-After`.
+servers:
+  - url: https://api.nylon.dev
+    description: Production
+security:
+  - bearerAuth: []
+tags:
+  - name: Posts
+    description: Create, schedule, validate, inspect, edit and retry posts.
+  - name: Profiles
+    description: Social profiles connected to the authenticated Nylon account.
+  - name: Connections
+    description: Start a connection and see which networks are available.
+  - name: Networks
+    description: What each network accepts, as data.
+  - name: Webhooks
+    description: Endpoints Nylon calls when a post finishes or a profile stops working.
+  - name: Media
+    description: Getting a file to a URL a network can fetch, when you do not already host one.
+  - name: Inbox
+    description: Direct messages and comment threads on the connected accounts, and replies to them.
+paths:
+  /v1/posts:
+    get:
+      tags: [Posts]
+      operationId: listPosts
+      summary: List posts
+      description: |
+        Returns posts created through this account, newest first. Filters
+        combine with AND.
+      x-mint:
+        href: /api-reference/list-posts
+        metadata:
+          title: List posts
+          description: Page through posts with optional status, network, profile and date filters.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+        - name: status
+          in: query
+          description: Comma-separated post statuses to include.
+          schema:
+            type: string
+            example: scheduled,failed
+        - name: network
+          in: query
+          description: Comma-separated networks. A post matches if any of its targets is on one of them.
+          schema:
+            type: string
+            example: instagram,x
+        - name: profile_id
+          in: query
+          description: Only posts addressed to this profile.
+          schema:
+            type: string
+            example: cly7p2q4k0001x8b3f2n9d0aa
+        - name: from
+          in: query
+          description: Only posts created at or after this time.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Only posts created at or before this time.
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: A page of posts.
+          headers:
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimitReset' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostListResponse'
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [Posts]
+      operationId: createPost
+      summary: Create a post
+      description: |
+        Publishes to every profile in `profile_ids`, or schedules the post when
+        `scheduled_at` is in the future.
+
+        Publishing is **synchronous**: when the post goes out now, the response
+        is returned after every target has been attempted and carries the
+        result — post ids, permalinks and per-target errors — rather than a job
+        id to poll. A carousel to Instagram plus a video to LinkedIn can take
+        minutes.
+
+        The post is validated against every addressed network before anything
+        is sent. If it is invalid anywhere, nothing publishes and a `400` lists
+        the problem per network.
+
+        Send `idempotency_key` to make retries safe: a replay returns the
+        original post untouched, with `Idempotent-Replay: true`, whatever the
+        replayed body says.
+      x-mint:
+        href: /api-reference/create-post
+        metadata:
+          title: Create a post
+          description: Publish or schedule one payload across every connected profile you address.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePostRequest'
+            examples:
+              publishNow:
+                summary: Publish immediately to two profiles
+                value:
+                  profile_ids: [cly7p2q4k0001x8b3f2n9d0aa, cly7p2q4k0002x8b3h4m1e0bb]
+                  text: Shipping day. The new editor is live for everyone.
+                  media:
+                    - url: https://cdn.example.com/launch.jpg
+                      alt: The new editor, open on a draft post
+              schedule:
+                summary: Schedule for later
+                value:
+                  profile_ids: [cly7p2q4k0001x8b3f2n9d0aa]
+                  text: Doors open at 09:00.
+                  scheduled_at: '2026-09-14T07:00:00.000Z'
+                  idempotency_key: launch-announcement-2026-09-14
+              perNetwork:
+                summary: Override content for one network
+                value:
+                  profile_ids: [cly7p2q4k0001x8b3f2n9d0aa, cly7p2q4k0003x8b3j6k2f0cc]
+                  text: Long-form caption for the feed networks.
+                  networks:
+                    x:
+                      text: Short version for X.
+                    pinterest:
+                      board_id: '881573081235'
+                      title: Launch day
+      responses:
+        '201':
+          description: |
+            The post was created. When it published immediately, `targets`
+            carries the per-network outcome and `status` is `published`,
+            `partially_published` or `failed`.
+          headers:
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimitReset' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostResponse'
+              examples:
+                published:
+                  summary: Published to two networks
+                  value:
+                    data:
+                      id: cly7q9v2m0001x8b3a1c4d0dd
+                      status: published
+                      text: Shipping day. The new editor is live for everyone.
+                      media:
+                        - url: https://cdn.example.com/launch.jpg
+                          type: image
+                          mime_type: image/jpeg
+                          size_bytes: 284119
+                          alt: The new editor, open on a draft post
+                          thumbnail_url: null
+                      link: null
+                      post_type: post
+                      title: null
+                      thread: null
+                      auto_thread: true
+                      networks: {}
+                      scheduled_at: null
+                      published_at: '2026-09-10T11:04:12.881Z'
+                      source: api
+                      idempotency_key: null
+                      created_at: '2026-09-10T11:03:44.102Z'
+                      updated_at: '2026-09-10T11:04:12.902Z'
+                      targets:
+                        - id: cly7q9v2m0002x8b3b5e6f0ee
+                          profile_id: cly7p2q4k0001x8b3f2n9d0aa
+                          network: instagram
+                          profile_name: Nylon Studio
+                          status: published
+                          post_ids: ['17924418112233445']
+                          url: https://www.instagram.com/p/C8xYzAbCdEf/
+                          attempts: 1
+                          published_at: '2026-09-10T11:04:09.418Z'
+                          error: null
+        '200':
+          description: An idempotent replay. The original post is returned unchanged.
+          headers:
+            Idempotent-Replay:
+              description: Present and `true` when this response replays an earlier request.
+              schema: { type: string, example: 'true' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostResponse'
+        '400':
+          description: |
+            The body is invalid, or the post breaks a limit on at least one
+            addressed network. `details` names the network and the rule.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                perNetwork:
+                  value:
+                    error:
+                      code: invalid_request
+                      message: This post is not valid for every profile you addressed.
+                      details:
+                        - network: instagram
+                          code: invalid_request
+                          message: Instagram requires at least 1 media item — text-only posts are not supported.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '402': { $ref: '#/components/responses/PaymentRequired' }
+        '404':
+          description: One of the `profile_ids` is not a profile on this account.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: The post was rejected by a network at publish time.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/posts/{postId}:
+    parameters:
+      - $ref: '#/components/parameters/PostId'
+    get:
+      tags: [Posts]
+      operationId: getPost
+      summary: Retrieve a post
+      description: Returns one post with the current state of every target.
+      x-mint:
+        href: /api-reference/get-post
+        metadata:
+          title: Retrieve a post
+          description: Read one post and the per-network state of each of its targets.
+      responses:
+        '200':
+          description: The post.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PostResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    patch:
+      tags: [Posts]
+      operationId: updatePost
+      summary: Update a scheduled post
+      description: |
+        Edits a post that has not gone out yet.
+
+        `publish_now`, or a `scheduled_at` inside the immediate window, sends
+        the post from this call — the same rule `POST /v1/posts` follows.
+        `scheduled_at: null` un-schedules it instead, leaving a draft.
+
+        Content fields are **replaced, not merged**: sending `text` alone means
+        "this is the text now". A deep merge would make it impossible to clear
+        media or a link.
+
+        A post that is publishing or has already published cannot be edited.
+      x-mint:
+        href: /api-reference/update-post
+        metadata:
+          title: Update a scheduled post
+          description: Replace the content, targets or schedule of a post that has not published.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdatePostRequest' }
+            examples:
+              reschedule:
+                summary: Move the send time
+                value:
+                  scheduled_at: '2026-09-15T08:30:00.000Z'
+              rewrite:
+                summary: Replace the caption and drop the media
+                value:
+                  text: Rewritten caption.
+                  media: []
+      responses:
+        '200':
+          description: The updated post.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PostResponse' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: The post is publishing or has already published.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [Posts]
+      operationId: cancelPost
+      summary: Cancel a scheduled post
+      description: |
+        Cancels a post that has not gone out. Anything already published stays
+        published — there is no unpublish, and deleting the record would only
+        lose the account of what went out.
+      x-mint:
+        href: /api-reference/cancel-post
+        metadata:
+          title: Cancel a scheduled post
+          description: Stop a post before it sends. Published targets are never withdrawn.
+      responses:
+        '200':
+          description: The cancelled post.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PostResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/posts/{postId}/retry:
+    parameters:
+      - $ref: '#/components/parameters/PostId'
+    post:
+      tags: [Posts]
+      operationId: retryPost
+      summary: Retry failed targets
+      description: |
+        Republishes the targets that did not go out — what failed, and what a
+        run that died mid-flight never reached.
+
+        Targets that already published are never included, whatever
+        `target_ids` asks for. Double-posting is the one failure a customer
+        cannot undo, so it is refused here and again in the publisher. A target
+        a cancellation skipped is left alone for the same reason.
+
+        A post that has not been attempted yet cannot be retried: retrying a
+        scheduled post would send it early rather than recover anything. Use
+        `publish_now` on `PATCH /v1/posts/{postId}` for that.
+      x-mint:
+        href: /api-reference/retry-post
+        metadata:
+          title: Retry failed targets
+          description: Republish only the targets that failed, never one that already went out.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RetryPostRequest' }
+            examples:
+              all:
+                summary: Retry everything that failed
+                value: {}
+              some:
+                summary: Retry two specific targets
+                value:
+                  target_ids: [cly7q9v2m0002x8b3b5e6f0ee, cly7q9v2m0003x8b3c7g8h0ff]
+      responses:
+        '200':
+          description: The post after the retry, with each target's new state.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PostResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: |
+            Nothing to retry: every target has published, or the post has not
+            been attempted yet, or it was cancelled.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              examples:
+                nothingToRetry:
+                  summary: Everything already published
+                  value:
+                    error:
+                      code: conflict
+                      message: There is nothing to retry — every target on this post has published.
+                notAttempted:
+                  summary: Still scheduled
+                  value:
+                    error:
+                      code: conflict
+                      message: >-
+                        This post has not been published yet, so there is nothing to retry.
+                        Send it now with `publish_now`, or move `scheduled_at`.
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/profiles:
+    get:
+      tags: [Profiles]
+      operationId: listProfiles
+      summary: List connected profiles
+      description: |
+        Returns the social profiles connected to this account.
+
+        Suspended profiles are returned rather than hidden: a profile that
+        silently vanished from the list reads as a deleted account. `suspended`
+        says what actually happened, and `meta.warning` explains it once for
+        the page.
+      x-mint:
+        href: /api-reference/list-profiles
+        metadata:
+          title: List connected profiles
+          description: Return every social profile connected to the authenticated Nylon account.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+        - name: network
+          in: query
+          description: Comma-separated networks to include.
+          schema:
+            type: string
+            example: instagram,linkedin
+        - name: q
+          in: query
+          description: Case-insensitive match against the profile name or handle.
+          schema:
+            type: string
+            example: nylon
+        - name: external_id
+          in: query
+          description: |
+            Comma-separated ids on the network itself — a Page id, an Instagram
+            account id. For finding a profile you know only by the network's own
+            identifier, such as one you mirrored from another system.
+          schema:
+            type: string
+            example: '102938475610111'
+      responses:
+        '200':
+          description: A page of connected profiles.
+          headers:
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimitReset' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProfileListResponse' }
+              examples:
+                success:
+                  value:
+                    data:
+                      - id: cly7p2q4k0001x8b3f2n9d0aa
+                        network: instagram
+                        external_id: '17841400000000000'
+                        name: Nylon Studio
+                        handle: nylonstudio
+                        avatar_url: https://cdn.example.com/avatar.jpg
+                        profile_url: https://www.instagram.com/nylonstudio
+                        status: active
+                        suspended: false
+                        connected_at: '2026-05-14T10:20:00.000Z'
+                    meta:
+                      pagination:
+                        limit: 25
+                        offset: 0
+                        total: 1
+                        has_more: false
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/profiles/{profileId}:
+    parameters:
+      - $ref: '#/components/parameters/ProfileId'
+    get:
+      tags: [Profiles]
+      operationId: getProfile
+      summary: Retrieve a profile
+      description: Returns one connected profile.
+      x-mint:
+        href: /api-reference/get-profile
+        metadata:
+          title: Retrieve a profile
+          description: Read one connected social profile by its Nylon id.
+      responses:
+        '200':
+          description: The profile.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProfileResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [Profiles]
+      operationId: disconnectProfile
+      summary: Disconnect a profile
+      description: |
+        Destroys the stored credentials for a profile. The row and its
+        connection history survive, because the record of what was connected
+        when is the one thing that cannot be reconstructed afterwards.
+      x-mint:
+        href: /api-reference/disconnect-profile
+        metadata:
+          title: Disconnect a profile
+          description: Revoke a profile's stored credentials while keeping its connection history.
+      responses:
+        '200':
+          description: The profile was disconnected.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DisconnectResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/profiles/{profileId}/boards:
+    parameters:
+      - $ref: '#/components/parameters/ProfileId'
+    get:
+      tags: [Profiles]
+      operationId: listProfileBoards
+      summary: List Pinterest boards
+      description: |
+        The boards a Pinterest profile can pin to.
+
+        Publishing to Pinterest requires `networks.pinterest.board_id`, and
+        there is no way to learn a board id other than asking Nylon.
+      x-mint:
+        href: /api-reference/list-profile-boards
+        metadata:
+          title: List Pinterest boards
+          description: Fetch the board ids a Pinterest profile can pin to.
+      responses:
+        '200':
+          description: The profile's boards.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BoardListResponse' }
+              examples:
+                success:
+                  value:
+                    data:
+                      - id: '881573081235'
+                        name: Launch day
+                        privacy: public
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422':
+          description: The profile is not on Pinterest.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              examples:
+                wrongNetwork:
+                  value:
+                    error:
+                      code: unsupported
+                      message: Boards exist on Pinterest profiles only.
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/connections:
+    get:
+      tags: [Connections]
+      operationId: listConnections
+      summary: List connectable networks
+      description: |
+        Which networks this account can connect right now, and where each one
+        starts. Availability is computed from real app credentials — Nylon's
+        own, or your own under [BYOK](/byok) — rather than a static list,
+        because offering a network whose credentials are missing produces a
+        redirect that dead-ends.
+      x-mint:
+        href: /api-reference/list-connections
+        metadata:
+          title: List connectable networks
+          description: See which networks this account can connect, and the URL each connection starts at.
+      responses:
+        '200':
+          description: Every network, with its availability.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConnectionListResponse' }
+              examples:
+                success:
+                  value:
+                    data:
+                      - network: instagram
+                        label: Instagram
+                        available: true
+                        connect_url: https://www.app.nylon.dev/api/connections/oauth/meta/start?network=instagram
+                        flow: oauth_redirect
+                      - network: bluesky
+                        label: Bluesky
+                        available: true
+                        connect_url: https://www.app.nylon.dev/connections?connect=bluesky
+                        flow: nylon_ui
+                      - network: tiktok
+                        label: TikTok
+                        available: false
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [Connections]
+      operationId: createConnection
+      summary: Start a connection
+      description: |
+        Nylon runs the OAuth apps, so there is no server-to-server way to
+        connect an account — the customer has to approve it. What this returns
+        is the URL to send them to, already scoped to their Nylon
+        organization.
+
+        `flow` says what opens: `oauth_redirect` goes straight to the
+        provider's consent screen; `nylon_ui` opens Nylon, because Bluesky
+        needs an app password typed in and Mastodon needs a server chosen
+        first.
+
+        Billing is checked **here**, before the redirect. Being sent to a
+        provider, approving an app and only then being refused leaves an
+        authorization granted for nothing.
+      x-mint:
+        href: /api-reference/create-connection
+        metadata:
+          title: Start a connection
+          description: Get the URL to send a customer to so they can connect an account.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateConnectionRequest' }
+            examples:
+              withReturn:
+                summary: Return the customer to your own app afterwards
+                value:
+                  network: linkedin
+                  redirect_url: https://app.example.com/settings/social
+      responses:
+        '201':
+          description: The connection URL.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConnectionStartResponse' }
+              examples:
+                success:
+                  value:
+                    data:
+                      network: linkedin
+                      connect_url: https://www.app.nylon.dev/connections?connect=linkedin&redirect_url=https%3A%2F%2Fapp.example.com%2Fsettings%2Fsocial
+                      flow: nylon_ui
+                      expires_at: null
+        '400':
+          description: Unknown network, or a network this account has no credentials for.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '402': { $ref: '#/components/responses/PaymentRequired' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/connections/import:
+    post:
+      operationId: importConnection
+      tags: [Connections]
+      summary: Import a connection
+      description: |
+        Connects a Facebook Page or Instagram account from an access token you
+        already hold, without sending the customer through an authorization
+        screen again.
+
+        This is for one situation: a platform moving existing connections onto
+        Nylon. `POST /v1/connections` is the normal way in, and it asks a human
+        to approve, because that is the only way a token can be granted. Use
+        this only for tokens that were already granted to the Meta app Nylon is
+        configured with — your own, under Platform keys.
+
+        The token is verified against Meta before anything is stored, so a
+        stale one is refused here rather than at the first publish. Re-running
+        an import refreshes the connection instead of duplicating it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [network, external_id, access_token]
+              properties:
+                network: { type: string, enum: [facebook, instagram] }
+                external_id:
+                  type: string
+                  description: The account's id on the network — a Page id, an Instagram account id.
+                  example: '102938475610111'
+                access_token:
+                  type: string
+                  description: The Page access token. Instagram authenticates with the token of the Page it is linked to, so both networks want the Page's.
+                page_id:
+                  type: [string, 'null']
+                  description: The Page an Instagram account is linked to. Worked out from the token when omitted.
+                page_name: { type: [string, 'null'] }
+      responses:
+        '200':
+          description: The connected account.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Profile' }
+        '400':
+          description: Meta refused the token, or the id does not match it.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '402': { $ref: '#/components/responses/PaymentRequired' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/networks:
+    get:
+      tags: [Networks]
+      operationId: listNetworks
+      summary: List network capabilities
+      description: |
+        Every network's publishing rules, as data.
+
+        This is what makes `POST /v1/posts` predictable: the character limits,
+        media counts and sizes, post types and per-network options below come
+        from the same table the validator enforces, so a client can check a
+        post before sending it and get the same answer.
+
+        Two text limits, and the distinction matters. `per_post` is what one
+        post on the network may carry; `max` is what one request may carry. On
+        the four networks that thread — X, Threads, Bluesky, Mastodon — `max`
+        is much larger, because a long caption becomes a chain of replies
+        rather than an error.
+      x-mint:
+        href: /api-reference/list-networks
+        metadata:
+          title: List network capabilities
+          description: Character limits, media specs, post types and options for every network.
+      parameters:
+        - name: network
+          in: query
+          description: Return one network instead of every one. Common aliases such as `twitter` resolve to `x`.
+          schema:
+            type: string
+            example: x
+      responses:
+        '200':
+          description: Capabilities per network.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NetworkListResponse' }
+              examples:
+                singleNetwork:
+                  summary: GET /v1/networks?network=x
+                  value:
+                    data:
+                      - network: x
+                        label: X
+                        text:
+                          max: 5000
+                          per_post: 280
+                          max_hashtags: null
+                        threads: true
+                        post_types: [post]
+                        requires_media: false
+                        supports_link_only: true
+                        allows_mixed_media: false
+                        media:
+                          image: { max: 4, max_bytes: 5242880 }
+                          video: { max: 1, max_bytes: 536870912, duration_ms: { max: 140000 } }
+                          gif: { max: 1, max_bytes: 15728640 }
+                        title: null
+                        options: [reply_settings]
+        '400':
+          description: The `network` parameter is not a network Nylon publishes to.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/validate:
+    post:
+      tags: [Posts]
+      operationId: validatePost
+      summary: Validate a post
+      description: |
+        A dry run of `POST /v1/posts`. Same body, same validation, nothing
+        published.
+
+        It exists because the two things worth knowing before committing —
+        will this be rejected anywhere, and how will my caption be split into
+        a thread — are both already computed, and neither is worth discovering
+        by publishing.
+      x-mint:
+        href: /api-reference/validate-post
+        metadata:
+          title: Validate a post
+          description: Check a post against every addressed network, and see how it will be threaded.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreatePostRequest' }
+            examples:
+              longCaption:
+                summary: A caption longer than one post on X
+                value:
+                  profile_ids: [cly7p2q4k0003x8b3j6k2f0cc]
+                  text: A caption well past two hundred and eighty characters, which Nylon will split into a thread rather than reject.
+      responses:
+        '200':
+          description: |
+            The verdict. `valid` is false when any addressed network rejects
+            the post; the response is still `200`, because the request itself
+            was well formed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ValidateResponse' }
+              examples:
+                threaded:
+                  value:
+                    data:
+                      valid: true
+                      targets:
+                        - profile_id: cly7p2q4k0003x8b3j6k2f0cc
+                          network: x
+                          profile_name: Nylon
+                          valid: true
+                          thread_parts:
+                            - A caption well past two hundred and eighty characters, which Nylon will
+                            - split into a thread rather than reject.
+                          errors: []
+                      errors: []
+                invalid:
+                  value:
+                    data:
+                      valid: false
+                      targets:
+                        - profile_id: cly7p2q4k0001x8b3f2n9d0aa
+                          network: instagram
+                          profile_name: Nylon Studio
+                          valid: false
+                          thread_parts: null
+                          errors:
+                            - code: invalid_request
+                              message: Instagram requires at least 1 media item — text-only posts are not supported.
+                      errors:
+                        - network: instagram
+                          code: invalid_request
+                          message: Instagram requires at least 1 media item — text-only posts are not supported.
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '402': { $ref: '#/components/responses/PaymentRequired' }
+        '404':
+          description: One of the `profile_ids` is not a profile on this account.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/webhooks:
+    get:
+      tags: [Webhooks]
+      operationId: listWebhooks
+      summary: List webhook endpoints
+      description: Returns the endpoints registered on this account, newest first. Signing secrets are never included.
+      x-mint:
+        href: /api-reference/list-webhooks
+        metadata:
+          title: List webhook endpoints
+          description: Every registered endpoint, with its subscriptions and delivery health.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: The registered endpoints.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookListResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [Webhooks]
+      operationId: createWebhook
+      summary: Register a webhook endpoint
+      description: |
+        Registers an endpoint and returns its signing secret.
+
+        The secret is in this response and in no other one. Store it before you
+        move on; if you lose it, rotate rather than asking for it back — an
+        endpoint that hands out signing secrets would turn a leaked API key
+        into forged events.
+
+        `url` must be `https`. Omit `events` to receive every event.
+      x-mint:
+        href: /api-reference/create-webhook
+        metadata:
+          title: Register a webhook endpoint
+          description: Register an endpoint and get its signing secret, once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateWebhookRequest' }
+            examples:
+              everything:
+                summary: Every event
+                value:
+                  url: https://example.com/nylon/webhooks
+                  description: Production receiver
+              failuresOnly:
+                summary: Only the bad news
+                value:
+                  url: https://example.com/nylon/webhooks
+                  events: [post.failed, post.partially_published, profile.needs_attention, profile.disconnected]
+      responses:
+        '201':
+          description: The endpoint, including its signing secret.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookWithSecretResponse' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409':
+          description: The endpoint limit for this account is already reached.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/webhooks/{webhookId}:
+    parameters:
+      - $ref: '#/components/parameters/WebhookId'
+    get:
+      tags: [Webhooks]
+      operationId: getWebhook
+      summary: Retrieve a webhook endpoint
+      description: One endpoint, with its subscriptions, status and delivery health.
+      x-mint:
+        href: /api-reference/get-webhook
+        metadata:
+          title: Retrieve a webhook endpoint
+          description: One endpoint and the state of its deliveries.
+      responses:
+        '200':
+          description: The endpoint.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    patch:
+      tags: [Webhooks]
+      operationId: updateWebhook
+      summary: Update a webhook endpoint
+      description: |
+        Changes the URL, description or subscriptions.
+
+        Setting `status` back to `active` re-enables an endpoint Nylon disabled
+        after repeated failures, and clears the failure count with it —
+        otherwise the next single failure would disable it again.
+      x-mint:
+        href: /api-reference/update-webhook
+        metadata:
+          title: Update a webhook endpoint
+          description: Change the URL, the subscriptions, or re-enable a disabled endpoint.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateWebhookRequest' }
+            examples:
+              resubscribe:
+                summary: Narrow the subscription
+                value:
+                  events: [post.failed]
+              reenable:
+                summary: Re-enable after fixing the endpoint
+                value:
+                  status: active
+      responses:
+        '200':
+          description: The updated endpoint.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookResponse' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [Webhooks]
+      operationId: deleteWebhook
+      summary: Delete a webhook endpoint
+      description: Deletes the endpoint and its delivery history. Queued deliveries stop.
+      x-mint:
+        href: /api-reference/delete-webhook
+        metadata:
+          title: Delete a webhook endpoint
+          description: Remove an endpoint and stop its queued deliveries.
+      responses:
+        '200':
+          description: Confirmation that the endpoint is gone.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      id: { type: string, example: cly7w1a2b0001x8b3k9m2p0zz }
+                      deleted: { type: boolean, example: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/webhooks/{webhookId}/secret:
+    parameters:
+      - $ref: '#/components/parameters/WebhookId'
+    post:
+      tags: [Webhooks]
+      operationId: rotateWebhookSecret
+      summary: Rotate the signing secret
+      description: |
+        Issues a new signing secret and returns it once.
+
+        There is no overlap window: the next delivery is signed with the new
+        secret. Deploy the new secret to your receiver first, then rotate.
+      x-mint:
+        href: /api-reference/rotate-webhook-secret
+        metadata:
+          title: Rotate the signing secret
+          description: Issue a new signing secret. The old one stops working immediately.
+      responses:
+        '200':
+          description: The endpoint, including the new signing secret.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookWithSecretResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/webhooks/{webhookId}/test:
+    parameters:
+      - $ref: '#/components/parameters/WebhookId'
+    post:
+      tags: [Webhooks]
+      operationId: testWebhook
+      summary: Send a test event
+      description: |
+        Sends a `webhook.test` event and waits for your endpoint to answer.
+
+        The only delivery that is not queued: the response carries the status
+        code and body your endpoint returned, so wiring up a receiver is a
+        single round trip. A test that reached a broken endpoint still returns
+        `201` — the answer you wanted is in the delivery, not in this
+        request's status.
+
+        The test event ignores subscriptions. An endpoint that subscribes only
+        to `post.failed` still receives it.
+      x-mint:
+        href: /api-reference/test-webhook
+        metadata:
+          title: Send a test event
+          description: Deliver a signed test event now and see exactly what your endpoint returned.
+      responses:
+        '201':
+          description: The delivery, with whatever the endpoint returned.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookDeliveryResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: The endpoint is disabled.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/webhooks/{webhookId}/deliveries:
+    parameters:
+      - $ref: '#/components/parameters/WebhookId'
+    get:
+      tags: [Webhooks]
+      operationId: listWebhookDeliveries
+      summary: List deliveries
+      description: |
+        What Nylon tried to send to this endpoint and what came back, newest
+        first.
+
+        Each row carries the event payload, the response status and the
+        response body, which is what lets you tell a signature your receiver
+        rejected from an event that was never queued.
+      x-mint:
+        href: /api-reference/list-webhook-deliveries
+        metadata:
+          title: List deliveries
+          description: The delivery log for one endpoint, with payloads and responses.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+        - name: status
+          in: query
+          description: Comma-separated delivery statuses to include.
+          schema:
+            type: string
+            example: pending,failed
+        - name: event
+          in: query
+          description: Comma-separated event types to include.
+          schema:
+            type: string
+            example: post.failed
+      responses:
+        '200':
+          description: The delivery log.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookDeliveryListResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/media:
+    get:
+      tags: [Media]
+      operationId: listMedia
+      summary: List hosted media
+      description: Files Nylon is hosting for this account, newest first. Compressed copies are not listed separately.
+      x-mint:
+        href: /api-reference/list-media
+        metadata:
+          title: List hosted media
+          description: Everything Nylon is storing for you, and when it expires.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: The hosted files.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MediaListResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [Media]
+      operationId: createMedia
+      summary: Host a file
+      description: |
+        Gives a file a URL that Nylon hosts. Two ways to call it:
+
+        **Copy a link** — send JSON with a `url`. Nylon downloads it once and
+        stores its own copy. Worth doing whenever the original is signed,
+        expiring or slow: a post scheduled for next week is fetched next week,
+        not now.
+
+        **Send the bytes** — send the file itself with its own `Content-Type`,
+        up to 4 MB. Anything larger uploads straight to storage through
+        `POST /v1/media/uploads`.
+
+        The file starts `temporary` and is deleted after seven days unless a
+        post using it publishes, at which point it is kept indefinitely.
+      x-mint:
+        href: /api-reference/create-media
+        metadata:
+          title: Host a file
+          description: Copy a link into Nylon's storage, or post the bytes directly.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IngestMediaRequest' }
+            examples:
+              copyLink:
+                summary: Copy a link
+                value:
+                  url: 'https://s3.example.com/signed/launch.jpg'
+          image/jpeg:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '201':
+          description: The hosted file.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MediaResponse' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422':
+          description: Media hosting is not enabled on this deployment.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/media/uploads:
+    post:
+      tags: [Media]
+      operationId: createMediaUpload
+      summary: Start a large upload
+      description: |
+        Authorizes an upload that goes straight to storage without passing
+        through Nylon — the only way to send a file larger than a few
+        megabytes, because a serverless request body is capped and a video is
+        not.
+
+        This is the server half of `@vercel/blob`'s client upload, so the
+        exchange is driven by that library rather than called by hand. For
+        anything under 4 MB, `POST /v1/media` takes the bytes directly.
+      x-mint:
+        href: /api-reference/create-media-upload
+        metadata:
+          title: Start a large upload
+          description: Authorize an upload that goes straight to storage.
+      responses:
+        '200':
+          description: An upload authorization for the client library.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422':
+          description: Media hosting is not enabled on this deployment.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /v1/inbox/conversations:
+    get:
+      tags: [Inbox]
+      operationId: listConversations
+      summary: List conversations
+      description: |
+        Direct messages and comment threads across the connected accounts, most
+        recent activity first.
+
+        Cursor-paged rather than offset-paged: an inbox reorders while you read
+        it, so an offset would repeat a conversation on the next page while
+        something else slipped past. Pass `meta.pagination.next_cursor` back as
+        `cursor`.
+      x-mint:
+        href: /api-reference/list-conversations
+        metadata:
+          title: List conversations
+          description: Threads across every connected account, newest activity first.
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+        - name: cursor
+          in: query
+          description: From a previous response's `meta.pagination.next_cursor`.
+          schema: { type: string }
+        - name: network
+          in: query
+          description: Comma-separated networks.
+          schema: { type: string, example: instagram }
+        - name: kind
+          in: query
+          description: Comma-separated thread kinds.
+          schema: { type: string, example: dm }
+        - name: status
+          in: query
+          schema: { type: string, enum: [open, closed] }
+        - name: profile_id
+          in: query
+          schema: { type: string }
+        - name: unread
+          in: query
+          description: Only conversations with unread messages.
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: The conversations.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConversationListResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/inbox/conversations/{conversationId}:
+    parameters:
+      - $ref: '#/components/parameters/ConversationId'
+    get:
+      tags: [Inbox]
+      operationId: getConversation
+      summary: Retrieve a conversation
+      description: One thread, with who it is with and how much is unread.
+      x-mint:
+        href: /api-reference/get-conversation
+        metadata:
+          title: Retrieve a conversation
+          description: One thread and its unread count.
+      responses:
+        '200':
+          description: The conversation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConversationResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/inbox/conversations/{conversationId}/messages:
+    parameters:
+      - $ref: '#/components/parameters/ConversationId'
+    get:
+      tags: [Inbox]
+      operationId: listConversationMessages
+      summary: List messages
+      description: |
+        The messages in a thread, newest first.
+
+        Reading does not mark anything read — that is `POST .../read`,
+        deliberately separate, so two agents working one queue can both look at
+        a thread without taking it off each other's list.
+      x-mint:
+        href: /api-reference/list-conversation-messages
+        metadata:
+          title: List messages
+          description: The messages in a thread, newest first.
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+        - name: cursor
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: The messages.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InboxMessageListResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [Inbox]
+      operationId: replyToConversation
+      summary: Reply in a conversation
+      description: |
+        Sends a reply as the connected account, immediately.
+
+        Nylon picks the right API from the thread's kind, so a caller never
+        has to. On Telegram a reply in a group or channel is visible to
+        everyone in that chat, and a reply in a direct chat is not — check
+        `kind` and `network` before sending something you would not post.
+
+        A network refusing a reply — a closed messaging window, a bot removed
+        from a chat — comes back as `publish_failed` with their reason rather
+        than ours.
+      x-mint:
+        href: /api-reference/reply-to-conversation
+        metadata:
+          title: Reply in a conversation
+          description: Answer a DM privately or a comment publicly, with one call.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReplyRequest' }
+            examples:
+              reply:
+                value:
+                  text: We do — shipping is free over €50.
+      responses:
+        '201':
+          description: The message as it now sits in the thread.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InboxMessageResponse' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422':
+          description: The network refused the reply, or the inbox is read-only there.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /v1/inbox/conversations/{conversationId}/read:
+    parameters:
+      - $ref: '#/components/parameters/ConversationId'
+    post:
+      tags: [Inbox]
+      operationId: markConversationRead
+      summary: Mark a conversation read
+      description: |
+        Clears the unread count.
+
+        Its own call rather than a side effect of reading, because unread is a
+        queue state rather than a display state: whoever deals with a thread
+        clears it deliberately.
+      x-mint:
+        href: /api-reference/mark-conversation-read
+        metadata:
+          title: Mark a conversation read
+          description: Clear a thread's unread count once it is dealt with.
+      responses:
+        '200':
+          description: The conversation, now read.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConversationResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: Nylon API key
+      description: An API key beginning with `nylon_live_`.
+  parameters:
+    Limit:
+      name: limit
+      in: query
+      description: Page size, 1–100.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 25
+    Offset:
+      name: offset
+      in: query
+      description: Rows to skip.
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+    PostId:
+      name: postId
+      in: path
+      required: true
+      description: The Nylon id of the post.
+      schema:
+        type: string
+        example: cly7q9v2m0001x8b3a1c4d0dd
+    ProfileId:
+      name: profileId
+      in: path
+      required: true
+      description: The Nylon id of the connected profile.
+      schema:
+        type: string
+        example: cly7p2q4k0001x8b3f2n9d0aa
+    ConversationId:
+      name: conversationId
+      in: path
+      required: true
+      description: The Nylon id of the conversation.
+      schema:
+        type: string
+        example: cly8a1b2c0001x8b3d4e5f0gg
+    WebhookId:
+      name: webhookId
+      in: path
+      required: true
+      description: The Nylon id of the webhook endpoint.
+      schema:
+        type: string
+        example: cly7w1a2b0001x8b3k9m2p0zz
+  headers:
+    RateLimitLimit:
+      description: Requests allowed in the current window.
+      schema: { type: integer, example: 120 }
+    RateLimitRemaining:
+      description: Requests left in the current window.
+      schema: { type: integer, example: 119 }
+    RateLimitReset:
+      description: Seconds until the window resets.
+      schema: { type: integer, example: 47 }
+    RetryAfter:
+      description: Seconds to wait before retrying.
+      schema: { type: integer, example: 47 }
+  responses:
+    InvalidRequest:
+      description: The request body or query is not valid.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          examples:
+            badField:
+              value:
+                error:
+                  code: invalid_request
+                  message: The request body is not valid.
+                  details:
+                    - field: profile_ids
+                      message: Address the post to at least one profile.
+    Unauthorized:
+      description: The bearer API key is missing, malformed or revoked.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          examples:
+            missingKey:
+              value:
+                error:
+                  code: unauthorized
+                  message: A valid Nylon API key is required.
+    PaymentRequired:
+      description: |
+        Billing is blocking the action. Most often an addressed profile is
+        beyond the free allowance while the subscription is inactive — it is
+        still connected and still listed with `suspended: true`, but nothing
+        can be published through it until billing restarts.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          examples:
+            suspended:
+              value:
+                error:
+                  code: payment_required
+                  message: Nylon Studio is beyond your free allowance and your subscription is not active. Restart billing to publish through them again.
+    NotFound:
+      description: No such resource on this account.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          examples:
+            missing:
+              value:
+                error:
+                  code: not_found
+                  message: Post could not be found.
+    RateLimited:
+      description: |
+        Too many requests for this API key. Reads allow 120 requests a minute;
+        publishing endpoints allow 30, because each one costs real upstream
+        calls. The limit is per key, not per IP.
+      headers:
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+        RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }
+        RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' }
+        RateLimit-Reset: { $ref: '#/components/headers/RateLimitReset' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          examples:
+            throttled:
+              value:
+                error:
+                  code: rate_limited
+                  message: Too many requests. Retry after the window resets.
+    InternalError:
+      description: Nylon encountered an unexpected error.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+  schemas:
+    Network:
+      type: string
+      description: A network Nylon publishes to.
+      enum:
+        - facebook
+        - instagram
+        - x
+        - linkedin
+        - pinterest
+        - bluesky
+        - threads
+        - tiktok
+        - youtube
+        - google_business
+        - mastodon
+        - discord
+        - dribbble
+        - kick
+        - twitch
+        - whop
+        - devto
+      example: instagram
+    ErrorDetail:
+      type: object
+      required: [message]
+      properties:
+        field:
+          type: string
+          description: The request field the problem is about.
+          example: profile_ids
+        network:
+          type: string
+          description: The network the problem is about.
+          example: instagram
+        code:
+          type: string
+          description: |
+            Machine-readable identifier for this problem. On a per-network
+            detail this is a publishing code: `invalid_request`,
+            `unsupported`, `media_error`, `reauthentication_required`,
+            `rejected_by_network`, `network_error`, `timeout`,
+            `profile_unavailable` or `internal_error`.
+          example: invalid_request
+        message:
+          type: string
+          example: Instagram requires at least 1 media item — text-only posts are not supported.
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: The stable identifier to branch on.
+          enum:
+            - invalid_request
+            - unauthorized
+            - payment_required
+            - forbidden
+            - not_found
+            - conflict
+            - rate_limited
+            - unsupported
+            - publish_failed
+            - internal_error
+          example: unauthorized
+        message:
+          type: string
+          description: Written for humans. Do not match on it.
+          example: A valid Nylon API key is required.
+        details:
+          type: array
+          description: Present when the failure has a per-field or per-network breakdown.
+          items: { $ref: '#/components/schemas/ErrorDetail' }
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error: { $ref: '#/components/schemas/Error' }
+    Pagination:
+      type: object
+      required: [limit, offset, total, has_more]
+      properties:
+        limit: { type: integer, example: 25 }
+        offset: { type: integer, example: 0 }
+        total: { type: integer, example: 132 }
+        has_more: { type: boolean, example: true }
+    Warning:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, example: profiles_suspended }
+        message:
+          type: string
+          example: 2 profiles are beyond your free allowance and your subscription is not active.
+    Profile:
+      type: object
+      required: [id, network, external_id, name, status, suspended, connected_at]
+      properties:
+        id:
+          type: string
+          description: Stable Nylon identifier for the connected profile. This is what you address a post to.
+          example: cly7p2q4k0001x8b3f2n9d0aa
+        network: { $ref: '#/components/schemas/Network' }
+        external_id:
+          type: string
+          description: The network's own identifier for the account.
+          example: '17841400000000000'
+        name:
+          type: string
+          description: Display name of the connected profile.
+          example: Nylon Studio
+        handle:
+          type: [string, 'null']
+          description: Network username without a leading @, when the network has one.
+          example: nylonstudio
+        avatar_url:
+          type: [string, 'null']
+          format: uri
+          example: https://cdn.example.com/avatar.jpg
+        profile_url:
+          type: [string, 'null']
+          format: uri
+          example: https://www.instagram.com/nylonstudio
+        status:
+          type: string
+          description: |
+            `active` is healthy. `needs_attention` means the stored credentials
+            stopped working and the customer has to reconnect in Nylon.
+          enum: [active, needs_attention]
+          example: active
+        suspended:
+          type: boolean
+          description: |
+            True when the profile is beyond the free allowance and billing is
+            not active. It is still listed and still connected, but publishing
+            to it is refused with `402`.
+          example: false
+        connected_at:
+          type: string
+          format: date-time
+          example: '2026-05-14T10:20:00.000Z'
+    ProfileListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/Profile' }
+        meta:
+          type: object
+          properties:
+            pagination: { $ref: '#/components/schemas/Pagination' }
+            warning: { $ref: '#/components/schemas/Warning' }
+    ProfileResponse:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: '#/components/schemas/Profile' }
+    DisconnectResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [id, disconnected]
+          properties:
+            id: { type: string, example: cly7p2q4k0001x8b3f2n9d0aa }
+            disconnected: { type: boolean, example: true }
+    Board:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string, example: '881573081235' }
+        name: { type: string, example: Launch day }
+        privacy:
+          type: [string, 'null']
+          example: public
+    BoardListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/Board' }
+    MediaInput:
+      description: A URL, or an object when you want alt text or a video cover.
+      oneOf:
+        - type: string
+          format: uri
+          example: https://cdn.example.com/launch.jpg
+        - type: object
+          required: [url]
+          properties:
+            url: { type: string, format: uri }
+            alt:
+              type: [string, 'null']
+              maxLength: 1000
+              description: Alt text, on the networks that accept it.
+            thumbnail_url:
+              type: [string, 'null']
+              format: uri
+              description: Cover image for a video, where the network accepts one.
+            mime_type:
+              type: [string, 'null']
+              description: Skips the probe when the host will not answer a HEAD request.
+    LinkInput:
+      description: A URL, or an object to control the preview card.
+      oneOf:
+        - type: string
+          format: uri
+        - type: object
+          required: [url]
+          properties:
+            url: { type: string, format: uri }
+            title: { type: [string, 'null'] }
+            description: { type: [string, 'null'] }
+            image_url: { type: [string, 'null'], format: uri }
+    NetworkOverride:
+      type: object
+      description: |
+        Per-network overrides. The content keys below replace the base values
+        for that network only; every other key is passed through to the
+        publisher, because the option set differs per network. `GET
+        /v1/networks` lists the options each one reads.
+      additionalProperties: true
+      properties:
+        text: { type: [string, 'null'] }
+        title: { type: [string, 'null'] }
+        media:
+          type: [array, 'null']
+          items: { $ref: '#/components/schemas/MediaInput' }
+        thread:
+          type: [array, 'null']
+          items: { type: string }
+        post_type:
+          type: [string, 'null']
+          enum: [post, reel, story, null]
+      example:
+        board_id: '881573081235'
+        title: Launch day
+    CreatePostRequest:
+      type: object
+      required: [profile_ids]
+      properties:
+        profile_ids:
+          type: array
+          minItems: 1
+          description: The connected profiles to publish to. Every one is validated before anything sends.
+          items: { type: string }
+          example: [cly7p2q4k0001x8b3f2n9d0aa]
+        text:
+          type: string
+          maxLength: 20000
+          default: ''
+          description: |
+            The caption. On the four threading networks this may exceed one
+            post's limit — see `auto_thread`.
+        media:
+          type: array
+          maxItems: 35
+          default: []
+          items: { $ref: '#/components/schemas/MediaInput' }
+        link:
+          description: A link to attach, on the networks that render one.
+          oneOf:
+            - $ref: '#/components/schemas/LinkInput'
+            - type: 'null'
+        post_type:
+          type: string
+          enum: [post, reel, story]
+          default: post
+        title:
+          type: [string, 'null']
+          maxLength: 300
+          description: Required by YouTube; used by Pinterest and TikTok photo posts.
+        thread:
+          type: [array, 'null']
+          maxItems: 50
+          items: { type: string }
+          description: |
+            Explicit thread parts. When set they are published verbatim rather
+            than derived from `text` — someone who wrote the breaks gets the
+            breaks they wrote.
+        auto_thread:
+          type: boolean
+          default: true
+          description: |
+            Split an over-long caption into a thread rather than rejecting it.
+            Only meaningful on X, Threads, Bluesky and Mastodon.
+        scheduled_at:
+          type: [string, 'null']
+          format: date-time
+          description: |
+            When to publish. A time in the past is treated as now rather than
+            refused, and so is a time less than a minute out — "in forty
+            seconds" means now. Anything further out is held by a durable run
+            that wakes at that time. The response says which happened:
+            `status: "scheduled"` with the time, or an already-published post.
+        publish_now:
+          type: boolean
+          description: Publish immediately, ignoring `scheduled_at`.
+        idempotency_key:
+          type: [string, 'null']
+          minLength: 8
+          maxLength: 255
+          description: |
+            Replaying a request with a key that was already used returns the
+            original post untouched, with `Idempotent-Replay: true`.
+        networks:
+          type: object
+          description: Per-network overrides, keyed by network. An unknown key is rejected by name.
+          additionalProperties: { $ref: '#/components/schemas/NetworkOverride' }
+    UpdatePostRequest:
+      type: object
+      description: |
+        Every field of `CreatePostRequest`, all optional. Content fields are
+        replaced rather than merged.
+      properties:
+        profile_ids:
+          type: array
+          minItems: 1
+          items: { type: string }
+        text: { type: string, maxLength: 20000 }
+        media:
+          type: array
+          maxItems: 35
+          items: { $ref: '#/components/schemas/MediaInput' }
+        link:
+          oneOf:
+            - $ref: '#/components/schemas/LinkInput'
+            - type: 'null'
+        post_type: { type: string, enum: [post, reel, story] }
+        title: { type: [string, 'null'], maxLength: 300 }
+        thread:
+          type: [array, 'null']
+          maxItems: 50
+          items: { type: string }
+        auto_thread: { type: boolean }
+        scheduled_at: { type: [string, 'null'], format: date-time }
+        publish_now: { type: boolean }
+        networks:
+          type: object
+          additionalProperties: { $ref: '#/components/schemas/NetworkOverride' }
+    RetryPostRequest:
+      type: object
+      properties:
+        target_ids:
+          type: array
+          description: Retry only these targets. Defaults to every target that failed.
+          items: { type: string }
+    Media:
+      type: object
+      required: [url, type]
+      properties:
+        url: { type: string, format: uri }
+        type:
+          type: string
+          enum: [image, video, gif]
+          description: Resolved from the file, not from the extension.
+        mime_type: { type: string, example: image/jpeg }
+        size_bytes:
+          type: [integer, 'null']
+          description: Null when the host refuses HEAD and sends no length.
+        alt: { type: [string, 'null'] }
+        thumbnail_url: { type: [string, 'null'], format: uri }
+    Link:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string, format: uri }
+        title: { type: [string, 'null'] }
+        description: { type: [string, 'null'] }
+        image_url: { type: [string, 'null'], format: uri }
+    PostTarget:
+      type: object
+      description: One post, on one profile. A post's own status is derived from these.
+      required: [id, profile_id, network, profile_name, status, post_ids, attempts]
+      properties:
+        id: { type: string, example: cly7q9v2m0002x8b3b5e6f0ee }
+        profile_id: { type: string, example: cly7p2q4k0001x8b3f2n9d0aa }
+        network: { $ref: '#/components/schemas/Network' }
+        profile_name:
+          type: string
+          description: The profile's name as it was when the post was created.
+          example: Nylon Studio
+        status:
+          type: string
+          enum: [pending, publishing, published, failed, skipped]
+          example: published
+        post_ids:
+          type: array
+          description: The network's own ids for what was published. More than one when the post was threaded.
+          items: { type: string }
+          example: ['17924418112233445']
+        url:
+          type: [string, 'null']
+          format: uri
+          description: Permalink to the published post, where the network returns one.
+        attempts:
+          type: integer
+          description: How many times publishing this target has been attempted.
+          example: 1
+        published_at: { type: [string, 'null'], format: date-time }
+        error:
+          type: [object, 'null']
+          description: Why this target failed. Null while pending or once published.
+          properties:
+            code: { type: string, example: rejected_by_network }
+            message: { type: string, example: The caption contains a link this account is not allowed to post. }
+    Post:
+      type: object
+      required: [id, status, text, media, post_type, auto_thread, source, created_at, updated_at, targets]
+      properties:
+        id: { type: string, example: cly7q9v2m0001x8b3a1c4d0dd }
+        status:
+          type: string
+          description: |
+            Derived from the targets. `partially_published` means some
+            networks took it and some did not — retry the rest.
+          enum: [draft, scheduled, publishing, published, partially_published, failed, cancelled]
+          example: published
+        text: { type: string }
+        media:
+          type: array
+          items: { $ref: '#/components/schemas/Media' }
+        link:
+          oneOf:
+            - $ref: '#/components/schemas/Link'
+            - type: 'null'
+        post_type: { type: string, enum: [post, reel, story] }
+        title: { type: [string, 'null'] }
+        thread:
+          type: [array, 'null']
+          items: { type: string }
+        auto_thread: { type: boolean }
+        networks:
+          type: object
+          description: The per-network overrides this post was created with.
+          additionalProperties: true
+        scheduled_at: { type: [string, 'null'], format: date-time }
+        published_at: { type: [string, 'null'], format: date-time }
+        source:
+          type: string
+          description: Where the post came from.
+          example: api
+        idempotency_key: { type: [string, 'null'] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        targets:
+          type: array
+          items: { $ref: '#/components/schemas/PostTarget' }
+    PostResponse:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: '#/components/schemas/Post' }
+    PostListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/Post' }
+        meta:
+          type: object
+          properties:
+            pagination: { $ref: '#/components/schemas/Pagination' }
+    MediaLimit:
+      type: object
+      required: [max, max_bytes]
+      properties:
+        max:
+          type: integer
+          description: How many of this kind one post may carry. Zero means the network does not accept it.
+          example: 4
+        max_bytes:
+          type: [integer, 'null']
+          description: Per-file ceiling in bytes. Bytes, not megabytes, to avoid the MB/MiB ambiguity.
+          example: 5242880
+        duration_ms:
+          type: [object, 'null']
+          description: Video duration bounds in milliseconds, where the network states them.
+          properties:
+            min: { type: integer, example: 3000 }
+            max: { type: integer, example: 140000 }
+    NetworkCapabilities:
+      type: object
+      required: [network, label, text, threads, post_types, media]
+      properties:
+        network: { $ref: '#/components/schemas/Network' }
+        label: { type: string, example: X }
+        text:
+          type: object
+          properties:
+            max:
+              type: integer
+              description: Ceiling for the whole request.
+              example: 5000
+            per_post:
+              type: integer
+              description: Ceiling for a single published post. Equals `max` where there is no threading.
+              example: 280
+            max_hashtags:
+              type: [integer, 'null']
+              example: null
+        threads:
+          type: boolean
+          description: Whether a long caption is published as a chain of replies.
+          example: true
+        post_types:
+          type: array
+          items: { type: string, enum: [post, reel, story] }
+        requires_media:
+          type: boolean
+          description: True where a text-only post is impossible — Instagram, Pinterest, TikTok, YouTube.
+        supports_link_only:
+          type: boolean
+          description: Whether a bare link with no media is a usable post.
+        allows_mixed_media:
+          type: boolean
+          description: Whether images and videos may be mixed in one post.
+        media:
+          type: object
+          properties:
+            image: { $ref: '#/components/schemas/MediaLimit' }
+            video: { $ref: '#/components/schemas/MediaLimit' }
+            gif: { $ref: '#/components/schemas/MediaLimit' }
+        title:
+          type: [object, 'null']
+          description: Length bounds for `title`, or null where the network has no title.
+          properties:
+            min: { type: integer }
+            max: { type: integer }
+        options:
+          type: array
+          description: The keys this network reads from `networks.<network>` on a publish request.
+          items: { type: string }
+          example: [reply_settings]
+        connectable:
+          type: boolean
+          description: |
+            Whether this account could connect one right now. Present when
+            listing all networks; availability is app credentials, not a
+            static list.
+    NetworkListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/NetworkCapabilities' }
+    ConnectFlow:
+      type: string
+      description: |
+        `oauth_redirect` opens the provider's consent screen directly.
+        `nylon_ui` opens Nylon, because the network needs something typed in
+        first — an app password for Bluesky, a server for Mastodon.
+      enum: [oauth_redirect, nylon_ui]
+      example: oauth_redirect
+    ConnectionOption:
+      type: object
+      required: [network, label, available]
+      properties:
+        network: { $ref: '#/components/schemas/Network' }
+        label: { type: string, example: Instagram }
+        available:
+          type: boolean
+          description: Whether credentials exist for this network on this account.
+        connect_url:
+          type: string
+          format: uri
+          description: Present only when `available` is true.
+        flow: { $ref: '#/components/schemas/ConnectFlow' }
+    ConnectionListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/ConnectionOption' }
+    CreateConnectionRequest:
+      type: object
+      required: [network]
+      properties:
+        network:
+          type: string
+          description: The network to connect. Common aliases such as `twitter` resolve to `x`.
+          example: linkedin
+        redirect_url:
+          type: [string, 'null']
+          format: uri
+          description: Where to send the customer once the connection is made.
+          example: https://app.example.com/settings/social
+    ConnectionStartResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [network, connect_url, flow]
+          properties:
+            network: { $ref: '#/components/schemas/Network' }
+            connect_url:
+              type: string
+              format: uri
+              description: |
+                Open this in the customer's browser. It carries no credential
+                of its own — it is opened by a signed-in Nylon user, and that
+                session is what authorises the connection.
+            flow: { $ref: '#/components/schemas/ConnectFlow' }
+            expires_at:
+              type: [string, 'null']
+              format: date-time
+              description: Always null today; the URL does not expire on its own.
+    ValidateTarget:
+      type: object
+      required: [profile_id, network, profile_name, valid, errors]
+      properties:
+        profile_id: { type: string }
+        network: { $ref: '#/components/schemas/Network' }
+        profile_name: { type: string }
+        valid: { type: boolean }
+        thread_parts:
+          type: [array, 'null']
+          description: |
+            How the caption will be split on this network. Null when the
+            content is invalid — a caption the splitter could not fit is
+            already reported as an error.
+          items: { type: string }
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              code: { type: string }
+              message: { type: string }
+    ValidateResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [valid, targets, errors]
+          properties:
+            valid:
+              type: boolean
+              description: True only when every addressed network accepts the post.
+            targets:
+              type: array
+              items: { $ref: '#/components/schemas/ValidateTarget' }
+            errors:
+              type: array
+              description: Every issue across every network, flattened.
+              items: { $ref: '#/components/schemas/ErrorDetail' }
+    Webhook:
+      type: object
+      required: [id, url, events, status, secret_last_four, consecutive_failures, created_at, updated_at]
+      properties:
+        id: { type: string, example: cly7w1a2b0001x8b3k9m2p0zz }
+        url: { type: string, format: uri, example: 'https://example.com/nylon/webhooks' }
+        description: { type: [string, 'null'], example: Production receiver }
+        events:
+          type: array
+          description: Subscribed events. An empty array means every event.
+          items: { $ref: '#/components/schemas/WebhookEvent' }
+        status:
+          type: string
+          enum: [active, disabled]
+          description: Nylon disables an endpoint after 20 consecutive failed deliveries.
+        disabled_reason: { type: [string, 'null'] }
+        secret_last_four:
+          type: string
+          description: The last four characters of the signing secret, to tell two secrets apart.
+          example: 8f2a
+        consecutive_failures:
+          type: integer
+          description: Failed deliveries since the last success. Any success resets it to zero.
+          example: 0
+        last_succeeded_at: { type: [string, 'null'], format: date-time }
+        last_failed_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    WebhookWithSecret:
+      allOf:
+        - $ref: '#/components/schemas/Webhook'
+        - type: object
+          required: [secret]
+          properties:
+            secret:
+              type: string
+              description: |
+                The signing secret, returned by creation and rotation only.
+                Store it now — it is not readable afterwards.
+              example: whsec_9tK2mQ7pR4wX1bN6vC3zL8yF
+    WebhookEvent:
+      type: string
+      enum:
+        - post.published
+        - post.partially_published
+        - post.failed
+        - profile.connected
+        - profile.disconnected
+        - profile.needs_attention
+    CreateWebhookRequest:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+          format: uri
+          description: An `https` URL. Private and link-local addresses are refused.
+        description:
+          type: [string, 'null']
+          maxLength: 200
+        events:
+          type: [array, 'null']
+          description: Events to subscribe to. Omit for every event.
+          items: { $ref: '#/components/schemas/WebhookEvent' }
+    UpdateWebhookRequest:
+      type: object
+      description: Every field is optional. Sending `events` replaces the subscription list.
+      properties:
+        url: { type: string, format: uri }
+        description: { type: [string, 'null'], maxLength: 200 }
+        events:
+          type: [array, 'null']
+          items: { $ref: '#/components/schemas/WebhookEvent' }
+        status:
+          type: string
+          enum: [active, disabled]
+    WebhookDelivery:
+      type: object
+      required: [id, webhook_id, event, status, attempts, created_at]
+      properties:
+        id:
+          type: string
+          description: Also the `id` in the payload and the `Nylon-Delivery` header — deduplicate on it.
+          example: cly7w4c5d0002x8b3n1q3r0aa
+        webhook_id: { type: string }
+        event: { type: string, example: post.failed }
+        status:
+          type: string
+          enum: [pending, delivered, failed]
+          description: '`pending` means a further attempt is due; `failed` means the attempts are exhausted.'
+        attempts: { type: integer, example: 1 }
+        next_attempt_at:
+          type: [string, 'null']
+          format: date-time
+          description: When the next attempt is due. Null once the delivery is settled.
+        response_status: { type: [integer, 'null'], example: 200 }
+        response_body:
+          type: [string, 'null']
+          description: The first 2000 characters of what your endpoint returned.
+        error: { type: [string, 'null'], example: The endpoint returned 500. }
+        delivered_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+        data:
+          type: object
+          description: The event payload, exactly as it was sent under `data`.
+          additionalProperties: true
+    WebhookResponse:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: '#/components/schemas/Webhook' }
+    WebhookWithSecretResponse:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: '#/components/schemas/WebhookWithSecret' }
+    WebhookListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/Webhook' }
+        meta:
+          type: object
+          properties:
+            pagination: { $ref: '#/components/schemas/Pagination' }
+    WebhookDeliveryResponse:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: '#/components/schemas/WebhookDelivery' }
+    WebhookDeliveryListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/WebhookDelivery' }
+        meta:
+          type: object
+          properties:
+            pagination: { $ref: '#/components/schemas/Pagination' }
+    HostedMedia:
+      type: object
+      required: [url, type, content_type, size_bytes, status]
+      properties:
+        url:
+          type: string
+          format: uri
+          description: The handle. Pass this to `POST /v1/posts` — there is no media id in the API.
+        type: { type: string, enum: [image, video, gif] }
+        content_type: { type: string, example: image/jpeg }
+        size_bytes: { type: integer, example: 482113 }
+        status:
+          type: string
+          enum: [temporary, permanent]
+          description: '`temporary` until a post using it publishes; then kept indefinitely.'
+        expires_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+    IngestMediaRequest:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+          format: uri
+          description: A publicly reachable URL for Nylon to copy into its own storage.
+    MediaResponse:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: '#/components/schemas/HostedMedia' }
+    MediaListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/HostedMedia' }
+        meta:
+          type: object
+          properties:
+            pagination: { $ref: '#/components/schemas/Pagination' }
+    Conversation:
+      type: object
+      required: [id, profile_id, network, kind, status, unread_count, last_message]
+      properties:
+        id: { type: string }
+        profile_id: { type: string, description: The connected account this thread is on. }
+        profile_external_id:
+          type: [string, 'null']
+          description: That account's id on the network itself — a Page id, an Instagram account id — so a thread can be matched to an account without a second call.
+          example: '102938475610111'
+        network: { $ref: '#/components/schemas/Network' }
+        kind:
+          type: string
+          enum: [dm, comment, mention]
+          description: A `comment` thread is public; a `dm` is not.
+        external_id: { type: string, description: The thread's id on the network. }
+        participant:
+          type: object
+          properties:
+            id: { type: [string, 'null'] }
+            name: { type: [string, 'null'] }
+            handle: { type: [string, 'null'] }
+            avatar_url: { type: [string, 'null'] }
+        url: { type: [string, 'null'], description: Where to open this on the network itself. }
+        status: { type: string, enum: [open, closed] }
+        unread_count:
+          type: integer
+          description: Cleared only by `POST .../read`, never by reading the messages.
+        last_message:
+          type: object
+          properties:
+            text: { type: [string, 'null'] }
+            at: { type: string, format: date-time }
+        referral:
+          type: [object, 'null']
+          additionalProperties: true
+          description: How the conversation started, when the network says so — an ad, a ref link, a post.
+        created_at: { type: string, format: date-time }
+    InboxMessage:
+      type: object
+      required: [id, conversation_id, direction, sent_at]
+      properties:
+        id: { type: string }
+        conversation_id: { type: string }
+        external_id: { type: string, description: The message's id on the network. }
+        direction:
+          type: string
+          enum: [inbound, outbound]
+          description: '`outbound` covers replies sent through Nylon and from the network''s own app.'
+        text: { type: [string, 'null'] }
+        attachments: { type: array, items: { type: object, additionalProperties: true } }
+        author:
+          type: object
+          properties:
+            id: { type: [string, 'null'] }
+            name: { type: [string, 'null'] }
+        sent_at: { type: string, format: date-time }
+        edited_at: { type: [string, 'null'], format: date-time }
+        deleted_at:
+          type: [string, 'null']
+          format: date-time
+          description: Set when the sender unsent it. The text is cleared and the message kept, so the thread does not lose its shape.
+        delivered_at: { type: [string, 'null'], format: date-time }
+        read_at: { type: [string, 'null'], format: date-time }
+        reactions:
+          type: array
+          description: The emoji reactions currently on the message. Null throughout on a network that does not report them.
+          items:
+            type: object
+            properties:
+              from: { type: [string, 'null'] }
+              emoji: { type: [string, 'null'] }
+    ReplyRequest:
+      type: object
+      required: [text]
+      properties:
+        text:
+          type: string
+          maxLength: 10000
+          description: What to send. Public on a comment thread, private on a direct message.
+    CursorPagination:
+      type: object
+      required: [limit, has_more]
+      properties:
+        limit: { type: integer, example: 25 }
+        has_more: { type: boolean }
+        next_cursor:
+          type: [string, 'null']
+          description: Pass back as `cursor` for the next page. Null on the last one.
+    ConversationResponse:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: '#/components/schemas/Conversation' }
+    ConversationListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/Conversation' }
+        meta:
+          type: object
+          properties:
+            pagination: { $ref: '#/components/schemas/CursorPagination' }
+    InboxMessageResponse:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: '#/components/schemas/InboxMessage' }
+    InboxMessageListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/InboxMessage' }
+        meta:
+          type: object
+          properties:
+            pagination: { $ref: '#/components/schemas/CursorPagination' }
